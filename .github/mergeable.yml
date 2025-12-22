@@ -17,7 +17,7 @@ mergeable:
       # Ensure PR references an associated issue
       - do: description
         must_include:
-          regex: "(?i)(closes|fixes|resolves|addresses)\\s+#[0-9]+(,?\\s*#[0-9]+)*"
+          regex: "(Closes|Fixes|Resolves|Addresses)\\s+#[0-9]+(,?\\s*#[0-9]+)*"
           message: "PR must reference at least one issue (e.g., Closes #123, Fixes #123, #124)."
 
       # Ensure at least one required label is applied
@@ -34,7 +34,7 @@ mergeable:
       - do: approvals
         min:
           count: 1
-          message: "PR must have at least one approved review."
+          message: "PR must have at least one reviewer requested or approved."
 
     pass:
       - do: labels
