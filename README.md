@@ -53,7 +53,7 @@ Before using these workflows, make sure you have:
 
 ### SBOM Vulnerability Scan
 
-Add this file to your repository as `.github/workflows/sbom-scan.yaml`. It needs the `GOOGLE_CHAT_WEBHOOK` secret.
+Add this file to your repository as `.github/workflows/sbom-scan.yaml`. It uses the organization secret `SBOM_GOOGLE_CHAT_WEBHOOK`, so no repository secret is needed.
 
 ```yaml
 name: 8. Schedule SBOM Vulnerability Scan
@@ -76,7 +76,7 @@ jobs:
       only-fixed: false        # true: report only vulnerabilities with a fix
       fail-on-findings: false  # true: also fail the run when any are found
     secrets:
-      GOOGLE_CHAT_WEBHOOK: ${{ secrets.GOOGLE_CHAT_WEBHOOK }}
+      GOOGLE_CHAT_WEBHOOK: ${{ secrets.SBOM_GOOGLE_CHAT_WEBHOOK }}
 ```
 
 No message is sent when there are no High or Critical vulnerabilities. The SBOM and full report are attached to each run as the `sbom-scan` artifact. In a public repository, the job summary and artifact are public too.
