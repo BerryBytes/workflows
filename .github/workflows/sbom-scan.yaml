@@ -1,0 +1,148 @@
+name: SBOM Vulnerability Scan
+
+# Reusable workflow: builds an SBOM of the calling repository with Syft, scans
+# it with Grype, and posts to Google Chat when High or Critical vulnerabilities
+# are found. The schedule belongs in the calling repository (see README.md).
+
+on:
+  workflow_call:
+    inputs:
+      path:
+        description: 'Directory to scan, relative to the repository root'
+        required: false
+        default: '.'
+        type: string
+      only-fixed:
+        description: 'Report only vulnerabilities that have a fix available'
+        required: false
+        default: false
+        type: boolean
+      fail-on-findings:
+        description: 'Fail the workflow when High or Critical vulnerabilities are found'
+        required: false
+        default: false
+        type: boolean
+      max-listed:
+        description: 'Maximum number of vulnerabilities listed in the Google Chat message'
+        required: false
+        default: 10
+        type: number
+      retention-days:
+        description: 'Days to keep the SBOM and scan report artifact'
+        required: false
+        default: 30
+        type: number
+    secrets:
+      GOOGLE_CHAT_WEBHOOK:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  sbom-scan:
+    name: SBOM Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Third-party actions are pinned to commit SHAs so a moved tag cannot
+      # change what runs here.
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Generate SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: ${{ inputs.path }}
+          format: spdx-json
+          output-file: sbom.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Scan SBOM
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          sbom: sbom.spdx.json
+          output-format: json
+          output-file: grype-report.json
+          only-fixed: ${{ inputs.only-fixed }}
+          severity-cutoff: high
+          fail-build: false
+
+      - name: Summarize High and Critical findings
+        id: summary
+        run: |
+          set -euo pipefail
+          jq '[.matches[]
+               | select(.vulnerability.severity == "Critical" or .vulnerability.severity == "High")
+               | {id: .vulnerability.id,
+                  severity: .vulnerability.severity,
+                  package: .artifact.name,
+                  version: .artifact.version,
+                  fix: ((.vulnerability.fix.versions // []) | join(", "))}]
+              | unique
+              | sort_by(.severity, .package, .id)' grype-report.json > findings.json
+
+          critical=$(jq '[.[] | select(.severity == "Critical")] | length' findings.json)
+          high=$(jq '[.[] | select(.severity == "High")] | length' findings.json)
+          {
+            echo "critical=$critical"
+            echo "high=$high"
+            echo "total=$((critical + high))"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## SBOM vulnerability scan"
+            echo
+            echo "**Critical:** $critical | **High:** $high"
+            if [ "$((critical + high))" -gt 0 ]; then
+              echo
+              echo "| Severity | Vulnerability | Package | Version | Fixed in |"
+              echo "|---|---|---|---|---|"
+              jq -r '.[:200][] | "| \(.severity) | \(.id) | \(.package) | \(.version) | \(if .fix == "" then "no fix yet" else .fix end) |"' findings.json
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload SBOM and scan report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-scan
+          path: |
+            sbom.spdx.json
+            grype-report.json
+          retention-days: ${{ inputs.retention-days }}
+
+      - name: Google Chat notification
+        if: steps.summary.outputs.total != '0'
+        env:
+          GOOGLE_CHAT_WEBHOOK: ${{ secrets.GOOGLE_CHAT_WEBHOOK }}
+          CRITICAL: ${{ steps.summary.outputs.critical }}
+          HIGH: ${{ steps.summary.outputs.high }}
+          MAX_LISTED: ${{ inputs.max-listed }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          jq --arg repo "$REPO" --arg branch "$BRANCH" --arg url "$RUN_URL" \
+             --arg critical "$CRITICAL" --arg high "$HIGH" --argjson max "$MAX_LISTED" '
+            {text: (
+              ["🚨 *SBOM scan: vulnerabilities found in \($repo)*",
+               "Branch: \($branch)",
+               "Critical: *\($critical)* | High: *\($high)*",
+               ""]
+              + [.[:$max][] | "• [\(.severity)] \(.id): \(.package) \(.version) (\(if .fix == "" then "no fix yet" else "fixed in " + .fix end))"]
+              + (if length > $max then ["…and \(length - $max) more"] else [] end)
+              + ["", "<\($url)|View full report>"]
+              | join("\n"))}' findings.json > gchat.json
+          curl -fsS --retry 3 --max-time 30 -X POST \
+            -H 'Content-Type: application/json; charset=UTF-8' \
+            --data @gchat.json "$GOOGLE_CHAT_WEBHOOK" > /dev/null
+
+      - name: Fail on findings
+        if: inputs.fail-on-findings && steps.summary.outputs.total != '0'
+        run: |
+          echo "::error::High or Critical vulnerabilities found. See the job summary."
+          exit 1
