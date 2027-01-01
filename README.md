@@ -12,6 +12,7 @@ Currently, the repository hosts the following reusable workflows:
 - **SonarCloud Analysis**: Automates the code quality checking using SonarCloud.
 - **Notification**: Github Event Notification in Google WorkSpace and Slack Channel .
 - **Stale Issue/PR Handler**: Manages inactive issues and pull requests to keep project boards clean and updated.
+- **SBOM Vulnerability Scan**: Builds an SBOM, scans it for vulnerabilities, and alerts Google Chat when any are High or Critical.
 
 ## How to Use the Workflows
 
@@ -49,3 +50,33 @@ Before using these workflows, make sure you have:
          SONAR_ORGANIZATION: ${{ secrets.SONAR_ORGANIZATION }}
          SONAR_PROJECT_KEY: ${{ secrets.SONAR_PROJECT_KEY }}
    ```
+
+### SBOM Vulnerability Scan
+
+Add this file to your repository as `.github/workflows/sbom-scan.yaml`. It needs the `GOOGLE_CHAT_WEBHOOK` secret.
+
+```yaml
+name: 8. Schedule SBOM Vulnerability Scan
+
+on:
+  schedule:
+    - cron: '0 9 * * 1'  # Every Monday at 9 AM UTC
+  workflow_dispatch:
+
+concurrency:
+  group: sbom-scan
+  cancel-in-progress: false
+
+jobs:
+  call-sbom-scan:
+    permissions:
+      contents: read
+    uses: berrybytes/workflows/.github/workflows/sbom-scan.yaml@main
+    with:
+      only-fixed: false        # true: report only vulnerabilities with a fix
+      fail-on-findings: false  # true: also fail the run when any are found
+    secrets:
+      GOOGLE_CHAT_WEBHOOK: ${{ secrets.GOOGLE_CHAT_WEBHOOK }}
+```
+
+No message is sent when there are no High or Critical vulnerabilities. The SBOM and full report are attached to each run as the `sbom-scan` artifact. In a public repository, the job summary and artifact are public too.
